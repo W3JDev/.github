@@ -1,0 +1,449 @@
+# Repository Health Report
+# Generates weekly metrics and health reports for the repository
+# Usage: Call this workflow from any repository workflow
+#
+# Example usage:
+#   jobs:
+#     health:
+#       uses: W3JDev/.github/.github/workflows/health-report.yml@main
+#       with:
+#         post-to-slack: true
+
+name: Health Report
+
+on:
+  workflow_call:
+    inputs:
+      # Report configuration
+      days-back:
+        description: 'Number of days to look back for metrics'
+        required: false
+        type: number
+        default: 7
+      
+      # Output configuration
+      generate-markdown:
+        description: 'Generate markdown report'
+        required: false
+        type: boolean
+        default: true
+      
+      create-issue:
+        description: 'Create/update tracking issue with report'
+        required: false
+        type: boolean
+        default: false
+      
+      post-to-slack:
+        description: 'Post summary to Slack (requires SLACK_WEBHOOK secret)'
+        required: false
+        type: boolean
+        default: false
+      
+      slack-channel:
+        description: 'Slack channel to post to'
+        required: false
+        type: string
+        default: '#dev-reports'
+      
+      # Metrics to include
+      include-issues:
+        description: 'Include issue metrics'
+        required: false
+        type: boolean
+        default: true
+      
+      include-prs:
+        description: 'Include PR metrics'
+        required: false
+        type: boolean
+        default: true
+      
+      include-commits:
+        description: 'Include commit metrics'
+        required: false
+        type: boolean
+        default: true
+      
+      include-contributors:
+        description: 'Include contributor metrics'
+        required: false
+        type: boolean
+        default: true
+      
+      include-releases:
+        description: 'Include release metrics'
+        required: false
+        type: boolean
+        default: true
+      
+      # Comparison
+      compare-to-previous:
+        description: 'Compare to previous period'
+        required: false
+        type: boolean
+        default: true
+
+  # Run weekly by default
+  schedule:
+    - cron: '0 9 * * 1'  # 9 AM every Monday
+  
+  # Support manual trigger
+  workflow_dispatch:
+
+# Required permissions
+permissions:
+  contents: read
+  issues: write
+  pull-requests: read
+
+jobs:
+  # ============================================
+  # GENERATE HEALTH REPORT
+  # ============================================
+  
+  report:
+    name: Generate Health Report
+    runs-on: ubuntu-latest
+    
+    steps:
+      - name: Checkout Repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0  # Full history for metrics
+      
+      # Calculate date range
+      - name: Calculate Date Range
+        id: dates
+        run: |
+          END_DATE=$(date -u +%Y-%m-%d)
+          START_DATE=$(date -u -d "${{ inputs.days-back }} days ago" +%Y-%m-%d)
+          PREV_START=$(date -u -d "$(( ${{ inputs.days-back }} * 2 )) days ago" +%Y-%m-%d)
+          PREV_END=$(date -u -d "${{ inputs.days-back }} days ago" +%Y-%m-%d)
+          
+          echo "start_date=$START_DATE" >> $GITHUB_OUTPUT
+          echo "end_date=$END_DATE" >> $GITHUB_OUTPUT
+          echo "prev_start=$PREV_START" >> $GITHUB_OUTPUT
+          echo "prev_end=$PREV_END" >> $GITHUB_OUTPUT
+          
+          echo "Reporting period: $START_DATE to $END_DATE"
+
+      # Generate comprehensive metrics
+      - name: Generate Repository Metrics
+        id: metrics
+        uses: actions/github-script@v7
+        with:
+          script: |
+            const daysBack = ${{ inputs.days-back }};
+            const startDate = new Date();
+            startDate.setDate(startDate.getDate() - daysBack);
+            
+            const startISO = startDate.toISOString();
+            const nowISO = new Date().toISOString();
+            
+            let report = {
+              period: {
+                start: '${{ steps.dates.outputs.start_date }}',
+                end: '${{ steps.dates.outputs.end_date }}'
+              },
+              issues: {},
+              prs: {},
+              commits: {},
+              contributors: [],
+              releases: {}
+            };
+            
+            // ==========================================
+            // ISSUE METRICS
+            // ==========================================
+            if (${{ inputs.include-issues }}) {
+              // Open issues in period
+              const { data: newIssues } = await github.rest.issues.listForRepo({
+                owner: context.repo.owner,
+                repo: context.repo.repo,
+                state: 'all',
+                since: startISO,
+                per_page: 100
+              });
+              
+              const openedIssues = newIssues.filter(i => !i.pull_request && new Date(i.created_at) >= startDate);
+              const closedIssues = newIssues.filter(i => !i.pull_request && i.closed_at && new Date(i.closed_at) >= startDate);
+              
+              // Get all open issues
+              const { data: allOpenIssues } = await github.rest.issues.listForRepo({
+                owner: context.repo.owner,
+                repo: context.repo.repo,
+                state: 'open',
+                per_page: 1  # Just get count from headers
+              });
+              
+              report.issues = {
+                opened: openedIssues.length,
+                closed: closedIssues.length,
+                open: newIssues.filter(i => !i.pull_request && i.state === 'open').length,
+                avgTimeToClose: calculateAvgCloseTime(closedIssues)
+              };
+            }
+            
+            // ==========================================
+            // PR METRICS
+            // ==========================================
+            if (${{ inputs.include-prs }}) {
+              const { data: allPRs } = await github.rest.pulls.list({
+                owner: context.repo.owner,
+                repo: context.repo.repo,
+                state: 'all',
+                per_page: 100
+              });
+              
+              const periodPRs = allPRs.filter(pr => 
+                new Date(pr.created_at) >= startDate
+              );
+              
+              const mergedPRs = periodPRs.filter(pr => pr.merged_at);
+              const closedPRs = periodPRs.filter(pr => pr.closed_at && !pr.merged_at);
+              
+              report.prs = {
+                opened: periodPRs.length,
+                merged: mergedPRs.length,
+                closed: closedPRs.length,
+                open: allPRs.filter(pr => pr.state === 'open').length,
+                avgTimeToMerge: calculateAvgMergeTime(mergedPRs)
+              };
+            }
+            
+            // ==========================================
+            // COMMIT METRICS
+            // ==========================================
+            if (${{ inputs.include-commits }}) {
+              const { data: commits } = await github.rest.repos.listCommits({
+                owner: context.repo.owner,
+                repo: context.repo.repo,
+                since: startISO,
+                per_page: 100
+              });
+              
+              report.commits = {
+                count: commits.length,
+                authors: [...new Set(commits.map(c => c.author?.login || c.commit.author.name))]
+              };
+            }
+            
+            // ==========================================
+            // CONTRIBUTOR METRICS
+            // ==========================================
+            if (${{ inputs.include-contributors }}) {
+              const { data: contributors } = await github.rest.repos.listContributors({
+                owner: context.repo.owner,
+                repo: context.repo.repo,
+                per_page: 10
+              });
+              
+              report.contributors = contributors.map(c => ({
+                login: c.login,
+                contributions: c.contributions,
+                avatar: c.avatar_url
+              }));
+            }
+            
+            // ==========================================
+            // RELEASE METRICS
+            // ==========================================
+            if (${{ inputs.include-releases }}) {
+              const { data: releases } = await github.rest.repos.listReleases({
+                owner: context.repo.owner,
+                repo: context.repo.repo,
+                per_page: 10
+              });
+              
+              const periodReleases = releases.filter(r => 
+                new Date(r.published_at) >= startDate
+              );
+              
+              report.releases = {
+                published: periodReleases.length,
+                latest: releases[0]?.tag_name || 'None',
+                downloads: releases.reduce((sum, r) => sum + (r.assets?.reduce((a, asset) => a + asset.download_count, 0) || 0), 0)
+              };
+            }
+            
+            // Helper functions
+            function calculateAvgCloseTime(issues) {
+              if (issues.length === 0) return 'N/A';
+              const times = issues.map(i => new Date(i.closed_at) - new Date(i.created_at));
+              const avg = times.reduce((a, b) => a + b, 0) / times.length;
+              return formatDuration(avg);
+            }
+            
+            function calculateAvgMergeTime(prs) {
+              if (prs.length === 0) return 'N/A';
+              const times = prs.map(p => new Date(p.merged_at) - new Date(p.created_at));
+              const avg = times.reduce((a, b) => a + b, 0) / times.length;
+              return formatDuration(avg);
+            }
+            
+            function formatDuration(ms) {
+              const days = Math.floor(ms / (1000 * 60 * 60 * 24));
+              const hours = Math.floor((ms % (1000 * 60 * 60 * 24)) / (1000 * 60 * 60));
+              if (days > 0) return `${days}d ${hours}h`;
+              return `${hours}h`;
+            }
+            
+            // Save report
+            const reportJSON = JSON.stringify(report, null, 2);
+            require('fs').writeFileSync('health-report.json', reportJSON);
+            
+            // Set outputs for later steps
+            core.setOutput('report_json', reportJSON);
+            
+            // Print summary
+            console.log('\n📊 Repository Health Report');
+            console.log(`Period: ${report.period.start} to ${report.period.end}`);
+            console.log('');
+            console.log(`Issues: +${report.issues.opened} opened, -${report.issues.closed} closed`);
+            console.log(`PRs: +${report.prs.opened} opened, ✓${report.prs.merged} merged`);
+            console.log(`Commits: ${report.commits.count} total`);
+            console.log(`Releases: ${report.releases.published} published`);
+
+      # Generate Markdown Report
+      - name: Generate Markdown Report
+        if: inputs.generate-markdown == true
+        run: |
+          cat > health-report.md << 'REPORTEOF'
+          # 📊 Repository Health Report
+          
+          **Period:** ${{ steps.dates.outputs.start_date }} to ${{ steps.dates.outputs.end_date }}
+          
+          ## 📈 Quick Stats
+          
+          REPORTEOF
+          
+          # Add issue stats
+          if [ "${{ inputs.include-issues }}" == "true" ]; then
+            cat >> health-report.md << 'REPORTEOF'
+          ### Issues
+          - **Opened:** $(jq -r '.issues.opened' health-report.json)
+          - **Closed:** $(jq -r '.issues.closed' health-report.json)
+          - **Avg Time to Close:** $(jq -r '.issues.avgTimeToClose' health-report.json)
+          
+          REPORTEOF
+          fi
+          
+          # Add PR stats
+          if [ "${{ inputs.include-prs }}" == "true" ]; then
+            cat >> health-report.md << 'REPORTEOF'
+          ### Pull Requests
+          - **Opened:** $(jq -r '.prs.opened' health-report.json)
+          - **Merged:** $(jq -r '.prs.merged' health-report.json)
+          - **Avg Time to Merge:** $(jq -r '.prs.avgTimeToMerge' health-report.json)
+          
+          REPORTEOF
+          fi
+          
+          # Add commit stats
+          if [ "${{ inputs.include-commits }}" == "true" ]; then
+            cat >> health-report.md << 'REPORTEOF'
+          ### Commits
+          - **Total:** $(jq -r '.commits.count' health-report.json)
+          - **Active Contributors:** $(jq -r '.commits.authors | length' health-report.json)
+          
+          REPORTEOF
+          fi
+          
+          # Add release stats
+          if [ "${{ inputs.include-releases }}" == "true" ]; then
+            cat >> health-report.md << 'REPORTEOF'
+          ### Releases
+          - **Published:** $(jq -r '.releases.published' health-report.json)
+          - **Latest:** $(jq -r '.releases.latest' health-report.json)
+          
+          REPORTEOF
+          fi
+          
+          cat >> health-report.md << 'REPORTEOF'
+          ---
+          *Generated automatically by GitHub Actions*
+          REPORTEOF
+          
+          cat health-report.md
+
+      # Create or update tracking issue
+      - name: Create/Update Tracking Issue
+        if: inputs.create-issue == true
+        uses: actions/github-script@v7
+        with:
+          script: |
+            const title = `📊 Weekly Health Report - ${{ steps.dates.outputs.end_date }}`;
+            const body = require('fs').readFileSync('health-report.md', 'utf8');
+            
+            // Search for existing report issue
+            const { data: issues } = await github.rest.issues.listForRepo({
+              owner: context.repo.owner,
+              repo: context.repo.repo,
+              labels: 'health-report',
+              state: 'open'
+            });
+            
+            if (issues.length > 0) {
+              // Update existing
+              await github.rest.issues.update({
+                owner: context.repo.owner,
+                repo: context.repo.repo,
+                issue_number: issues[0].number,
+                body: body
+              });
+              console.log(`Updated issue #${issues[0].number}`);
+            } else {
+              // Create new
+              const { data: newIssue } = await github.rest.issues.create({
+                owner: context.repo.owner,
+                repo: context.repo.repo,
+                title: title,
+                body: body,
+                labels: ['health-report', 'automated']
+              });
+              console.log(`Created issue #${newIssue.number}`);
+            }
+
+      # Post to Slack
+      - name: Post to Slack
+        if: inputs.post-to-slack == true
+        uses: 8398a7/action-slack@v3
+        with:
+          status: custom
+          custom_payload: |
+            {
+              "channel": "${{ inputs.slack-channel }}",
+              "text": "📊 Weekly Repository Health Report",
+              "blocks": [
+                {
+                  "type": "header",
+                  "text": {
+                    "type": "plain_text",
+                    "text": "📊 Repository Health Report"
+                  }
+                },
+                {
+                  "type": "section",
+                  "text": {
+                    "type": "mrkdwn",
+                    "text": "*Period:* ${{ steps.dates.outputs.start_date }} to ${{ steps.dates.outputs.end_date }}"
+                  }
+                },
+                {
+                  "type": "divider"
+                }
+              ]
+            }
+        env:
+          SLACK_WEBHOOK_URL: ${{ secrets.SLACK_WEBHOOK }}
+        continue-on-error: true
+
+      # Archive report artifacts
+      - name: Upload Report Artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: health-report
+          path: |
+            health-report.json
+            health-report.md

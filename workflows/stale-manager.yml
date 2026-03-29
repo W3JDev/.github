@@ -1,0 +1,256 @@
+# Stale Issue & PR Manager
+# Automatically manages stale issues and PRs with customizable policies
+# Usage: Call this workflow from any repository workflow
+#
+# Example usage:
+#   jobs:
+#     stale:
+#       uses: W3JDev/.github/.github/workflows/stale-manager.yml@main
+#       with:
+#         stale-issue-days: 60
+#         stale-pr-days: 30
+
+name: Stale Manager
+
+on:
+  # Allow workflow_call for reusable workflow
+  workflow_call:
+    inputs:
+      # Issue staleness configuration
+      stale-issue-days:
+        description: 'Days before marking issue as stale'
+        required: false
+        type: number
+        default: 60
+      
+      close-issue-days:
+        description: 'Days after stale before closing issue'
+        required: false
+        type: number
+        default: 7
+      
+      # PR staleness configuration
+      stale-pr-days:
+        description: 'Days before marking PR as stale'
+        required: false
+        type: number
+        default: 30
+      
+      close-pr-days:
+        description: 'Days after stale before closing PR'
+        required: false
+        type: number
+        default: 7
+      
+      # Label configurations
+      stale-issue-label:
+        description: 'Label to apply to stale issues'
+        required: false
+        type: string
+        default: 'stale'
+      
+      stale-pr-label:
+        description: 'Label to apply to stale PRs'
+        required: false
+        type: string
+        default: 'stale'
+      
+      exempt-labels:
+        description: 'Labels that exempt from stale (comma-separated)'
+        required: false
+        type: string
+        default: 'pinned,security,roadmap,in-progress'
+      
+      # Enable/disable actions
+      close-stale-issues:
+        description: 'Whether to close stale issues'
+        required: false
+        type: boolean
+        default: true
+      
+      close-stale-prs:
+        description: 'Whether to close stale PRs'
+        required: false
+        type: boolean
+        default: true
+
+  # Also support direct schedule trigger
+  schedule:
+    - cron: '0 2 * * 1'  # Run at 2 AM every Monday
+
+# Required permissions
+permissions:
+  contents: read
+  issues: write
+  pull-requests: write
+
+jobs:
+  # Main stale management job
+  stale:
+    name: Manage Stale Issues & PRs
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout Repository
+        uses: actions/checkout@v4
+
+      # Primary stale management using actions/stale
+      - name: Process Stale Issues and PRs
+        uses: actions/stale@v9
+        with:
+          # GitHub token for API access
+          repo-token: ${{ secrets.GITHUB_TOKEN }}
+          
+          # ============================================
+          # ISSUE CONFIGURATION
+          # ============================================
+          
+          # Days before marking as stale
+          days-before-issue-stale: ${{ inputs.stale-issue-days }}
+          
+          # Days before closing stale issues
+          days-before-issue-close: ${{ inputs.close-issue-days }}
+          
+          # Stale issue message
+          stale-issue-message: |
+            👋 This issue has been automatically marked as **stale** because it has not had recent activity.
+            
+            It will be closed in ${{ inputs.close-issue-days }} days if no further activity occurs.
+            
+            If this issue is still relevant, please comment with any updates or remove the `${{ inputs.stale-issue-label }}` label.
+          
+          # Close issue message
+          close-issue-message: |
+            🔒 This issue has been automatically **closed** due to inactivity.
+            
+            If this issue is still relevant, please:
+            - Reopen it with a comment explaining why it's still needed
+            - Or create a new issue referencing this one
+          
+          # Label to apply when stale
+          stale-issue-label: ${{ inputs.stale-issue-label }}
+          
+          # Remove stale label on update
+          remove-issue-stale-when-updated: true
+          
+          # Exempt issue labels
+          exempt-issue-labels: ${{ inputs.exempt-labels }}
+          
+          # ============================================
+          # PULL REQUEST CONFIGURATION
+          # ============================================
+          
+          # Days before marking as stale
+          days-before-pr-stale: ${{ inputs.stale-pr-days }}
+          
+          # Days before closing stale PRs
+          days-before-pr-close: ${{ inputs.close-pr-days }}
+          
+          # Stale PR message
+          stale-pr-message: |
+            👋 This pull request has been automatically marked as **stale** because it has not had recent activity.
+            
+            It will be closed in ${{ inputs.close-pr-days }} days if no further activity occurs.
+            
+            If you're still working on this PR:
+            - Push new commits or request a review
+            - Comment with an update on progress
+            - Or remove the `${{ inputs.stale-pr-label }}` label
+          
+          # Close PR message
+          close-pr-message: |
+            🔒 This pull request has been automatically **closed** due to inactivity.
+            
+            If you still want to merge these changes:
+            - Reopen the PR and address any feedback
+            - Or create a new PR with updated code
+          
+          # Label to apply when stale
+          stale-pr-label: ${{ inputs.stale-pr-label }}
+          
+          # Remove stale label on update
+          remove-pr-stale-when-updated: true
+          
+          # Exempt PR labels
+          exempt-pr-labels: ${{ inputs.exempt-labels }}
+          
+          # ============================================
+          # GENERAL OPTIONS
+          # ============================================
+          
+          # Operations per run (GitHub API limit consideration)
+          operations-per-run: 100
+          
+          # Enable debug logging
+          debug-only: false
+          
+          # Close stale items
+          close-issue: ${{ inputs.close-stale-issues }}
+          close-pr: ${{ inputs.close-stale-prs }}
+          
+          # Don't process drafts
+          exempt-draft-pr: true
+          
+          # Don't process assignees (they're actively being worked on)
+          exempt-all-assignees: false
+          
+          # Ascending order (oldest first)
+          ascending: true
+          
+          # Delete branch on close (for PRs)
+          delete-branch: false
+
+      # Additional custom processing for stale items
+      - name: Generate Stale Report
+        uses: actions/github-script@v7
+        with:
+          script: |
+            // Calculate date thresholds
+            const now = new Date();
+            const issueStaleDate = new Date(now);
+            issueStaleDate.setDate(issueStaleDate.getDate() - ${{ inputs.stale-issue-days }});
+            const prStaleDate = new Date(now);
+            prStaleDate.setDate(prStaleDate.getDate() - ${{ inputs.stale-pr-days }});
+            
+            console.log(`Issue staleness threshold: ${issueStaleDate.toISOString()}`);
+            console.log(`PR staleness threshold: ${prStaleDate.toISOString()}`);
+            
+            // Get stale issues
+            const { data: staleIssues } = await github.rest.issues.listForRepo({
+              owner: context.repo.owner,
+              repo: context.repo.repo,
+              labels: '${{ inputs.stale-issue-label }}',
+              state: 'open',
+              per_page: 100
+            });
+            
+            // Get stale PRs
+            const { data: stalePRs } = await github.rest.issues.listForRepo({
+              owner: context.repo.owner,
+              repo: context.repo.repo,
+              labels: '${{ inputs.stale-pr-label }}',
+              state: 'open',
+              per_page: 100
+            });
+            
+            console.log(`\n📊 Stale Items Summary:`);
+            console.log(`   Stale Issues: ${staleIssues.length}`);
+            console.log(`   Stale PRs: ${stalePRs.length}`);
+            
+            // List stale issues
+            if (staleIssues.length > 0) {
+              console.log(`\n📝 Stale Issues:`);
+              staleIssues.forEach(issue => {
+                console.log(`   #${issue.number}: ${issue.title}`);
+              });
+            }
+            
+            // List stale PRs
+            if (stalePRs.length > 0) {
+              console.log(`\n🔀 Stale PRs:`);
+              stalePRs.forEach(pr => {
+                console.log(`   #${pr.number}: ${pr.title}`);
+              });
+            }
+            
+            // Summary comment (optional - can be enabled if desired)
+            // This could post a summary to a tracking issue or Slack

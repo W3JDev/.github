@@ -1,0 +1,277 @@
+# Semantic Release Workflow
+# Automated versioning and release management using semantic-release
+# Usage: Call this workflow from any repository workflow
+#
+# Example usage:
+#   jobs:
+#     release:
+#       uses: W3JDev/.github/.github/workflows/semantic-release.yml@main
+#       with:
+#         node-version: '20'
+#         release-branch: 'main'
+#       secrets:
+#         NPM_TOKEN: ${{ secrets.NPM_TOKEN }}
+
+name: Semantic Release
+
+on:
+  workflow_call:
+    inputs:
+      # Node.js configuration
+      node-version:
+        description: 'Node.js version to use'
+        required: false
+        type: string
+        default: '20'
+      
+      # Release branch configuration
+      release-branch:
+        description: 'Branch to release from'
+        required: false
+        type: string
+        default: 'main'
+      
+      # Additional branches for pre-releases
+      prerelease-branches:
+        description: 'Branches for pre-releases (comma-separated)'
+        required: false
+        type: string
+        default: 'beta,alpha,next'
+      
+      # Package manager
+      package-manager:
+        description: 'Package manager to use (npm, yarn, pnpm)'
+        required: false
+        type: string
+        default: 'npm'
+      
+      # Build configuration
+      build-command:
+        description: 'Build command to run before release'
+        required: false
+        type: string
+        default: 'npm run build'
+      
+      test-command:
+        description: 'Test command to run before release'
+        required: false
+        type: string
+        default: 'npm test'
+      
+      # Skip steps
+      skip-tests:
+        description: 'Skip running tests'
+        required: false
+        type: boolean
+        default: false
+      
+      skip-build:
+        description: 'Skip build step'
+        required: false
+        type: boolean
+        default: false
+      
+      # Dry run mode
+      dry-run:
+        description: 'Run in dry-run mode (no actual release)'
+        required: false
+        type: boolean
+        default: false
+      
+      # Extra plugins
+      extra-plugins:
+        description: 'Additional semantic-release plugins (comma-separated)'
+        required: false
+        type: string
+        default: ''
+    
+    # Required secrets
+    secrets:
+      NPM_TOKEN:
+        description: 'NPM authentication token (optional)'
+        required: false
+      GITHUB_TOKEN:
+        description: 'GitHub token for releases'
+        required: false
+
+# Required permissions
+permissions:
+  contents: write
+  issues: write
+  pull-requests: write
+  id-token: write
+
+jobs:
+  # Release job
+  release:
+    name: Semantic Release
+    runs-on: ubuntu-latest
+    
+    # Only run on specified branches
+    if: |
+      github.ref == 'refs/heads/${{ inputs.release-branch }}' ||
+      contains('${{ inputs.prerelease-branches }}', github.ref_name)
+    
+    steps:
+      # ============================================
+      # SETUP
+      # ============================================
+      
+      - name: Checkout Repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0  # Full history needed for semantic-release
+          persist-credentials: false  # We'll use GH_TOKEN instead
+      
+      # Setup Node.js
+      - name: Setup Node.js ${{ inputs.node-version }}
+        uses: actions/setup-node@v4
+        with:
+          node-version: ${{ inputs.node-version }}
+          cache: ${{ inputs.package-manager == 'yarn' && 'yarn' || inputs.package-manager == 'pnpm' && 'pnpm' || 'npm' }}
+      
+      # Setup pnpm if needed
+      - name: Setup pnpm
+        if: inputs.package-manager == 'pnpm'
+        uses: pnpm/action-setup@v2
+        with:
+          version: latest
+      
+      # ============================================
+      # DEPENDENCIES
+      # ============================================
+      
+      - name: Install Dependencies (npm)
+        if: inputs.package-manager == 'npm'
+        run: npm ci
+      
+      - name: Install Dependencies (yarn)
+        if: inputs.package-manager == 'yarn'
+        run: yarn install --frozen-lockfile
+      
+      - name: Install Dependencies (pnpm)
+        if: inputs.package-manager == 'pnpm'
+        run: pnpm install --frozen-lockfile
+      
+      # ============================================
+      # VALIDATION
+      # ============================================
+      
+      - name: Run Tests
+        if: inputs.skip-tests == false
+        run: ${{ inputs.test-command }}
+        env:
+          CI: true
+      
+      - name: Build Package
+        if: inputs.skip-build == false
+        run: ${{ inputs.build-command }}
+      
+      # ============================================
+      # SEMANTIC RELEASE
+      # ============================================
+      
+      # Create release.config.js if it doesn't exist
+      - name: Create Release Config
+        run: |
+          if [ ! -f .releaserc.json ] && [ ! -f .releaserc.js ] && [ ! -f .releaserc.yaml ] && [ ! -f release.config.js ]; then
+            cat > .releaserc.json << 'CONFIGEOF'
+            {
+              "branches": [
+                "main",
+                "master",
+                {
+                  "name": "beta",
+                  "prerelease": true
+                },
+                {
+                  "name": "alpha",
+                  "prerelease": true
+                }
+              ],
+              "plugins": [
+                "@semantic-release/commit-analyzer",
+                "@semantic-release/release-notes-generator",
+                "@semantic-release/changelog",
+                "@semantic-release/github",
+                "@semantic-release/git"
+              ]
+            }
+            CONFIGEOF
+            echo "Created default .releaserc.json"
+          fi
+      
+      # Install semantic-release and plugins
+      - name: Install Semantic Release
+        run: |
+          npm install -g semantic-release @semantic-release/git @semantic-release/changelog @semantic-release/github @semantic-release/commit-analyzer @semantic-release/release-notes-generator
+          
+          # Install extra plugins if specified
+          if [ -n "${{ inputs.extra-plugins }}" ]; then
+            IFS=',' read -ra PLUGINS <<< "${{ inputs.extra-plugins }}"
+            for plugin in "${PLUGINS[@]}"; do
+              plugin=$(echo "$plugin" | xargs)  # trim
+              npm install -g "$plugin"
+            done
+          fi
+      
+      # Run semantic-release
+      - name: Run Semantic Release
+        id: semantic
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN || github.token }}
+          NPM_TOKEN: ${{ secrets.NPM_TOKEN }}
+          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
+          CI: true
+        run: |
+          DRY_RUN_FLAG=""
+          if [ "${{ inputs.dry-run }}" == "true" ]; then
+            DRY_RUN_FLAG="--dry-run"
+          fi
+          
+          semantic-release $DRY_RUN_FLAG
+      
+      # Output release info
+      - name: Release Output
+        if: steps.semantic.outcome == 'success'
+        run: |
+          echo "✅ Semantic release completed successfully"
+          echo "Check the releases page for details"
+
+  # Changelog generation job (separate, always runs)
+  changelog:
+    name: Update Changelog
+    runs-on: ubuntu-latest
+    if: always() && github.ref == 'refs/heads/${{ inputs.release-branch }}'
+    needs: release
+    
+    steps:
+      - name: Checkout Repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      
+      - name: Generate Changelog
+        uses: github-changelog-generator/github-changelog-generator@v1
+        if: false  # Disabled by default, enable if gem is available
+        continue-on-error: true
+        with:
+          token: ${{ secrets.GITHUB_TOKEN || github.token }}
+      
+      # Alternative: Create simple changelog update
+      - name: Update Changelog File
+        uses: actions/github-script@v7
+        with:
+          script: |
+            // Get latest release
+            const { data: releases } = await github.rest.repos.listReleases({
+              owner: context.repo.owner,
+              repo: context.repo.repo,
+              per_page: 1
+            });
+            
+            if (releases.length > 0) {
+              const release = releases[0];
+              console.log(`Latest release: ${release.tag_name}`);
+              console.log(`Published at: ${release.published_at}`);
+            }

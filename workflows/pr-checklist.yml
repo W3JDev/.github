@@ -1,0 +1,249 @@
+# PR Checklist Workflow
+# Enforces PR review requirements and generates dynamic checklists
+# Usage: Call this workflow from any repository workflow
+#
+# Example usage in your workflow:
+#   jobs:
+#     checklist:
+#       uses: W3JDev/.github/.github/workflows/pr-checklist.yml@main
+#       with:
+#         require-tests: true
+#         require-docs: true
+
+name: PR Checklist
+
+on:
+  workflow_call:
+    inputs:
+      # Toggle various checklist items
+      require-tests:
+        description: 'Require tests to be updated/added'
+        required: false
+        type: boolean
+        default: true
+      
+      require-docs:
+        description: 'Require documentation updates'
+        required: false
+        type: boolean
+        default: true
+      
+      require-lint:
+        description: 'Require linting to pass'
+        required: false
+        type: boolean
+        default: true
+      
+      min-reviewers:
+        description: 'Minimum number of required reviewers'
+        required: false
+        type: number
+        default: 1
+      
+      require-linked-issue:
+        description: 'Require a linked issue'
+        required: false
+        type: boolean
+        default: false
+      
+      max-pr-size:
+        description: 'Maximum lines changed allowed'
+        required: false
+        type: number
+        default: 1000
+      
+      # Skip checklist for specific branch patterns
+      skip-branches:
+        description: 'Branch patterns to skip (comma-separated)'
+        required: false
+        type: string
+        default: 'dependabot/**, renovate/**'
+
+# Required permissions
+permissions:
+  contents: read
+  pull-requests: write
+  checks: write
+
+jobs:
+  # Main checklist validation job
+  pr-checklist:
+    name: Validate PR Checklist
+    if: ${{ github.event_name == 'pull_request' }}
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout Repository
+        uses: actions/checkout@v4
+
+      # Check if this branch should be skipped
+      - name: Check skip patterns
+        id: skip-check
+        run: |
+          BRANCH="${{ github.head_ref }}"
+          SKIP_PATTERNS="${{ inputs.skip-branches }}"
+          
+          IFS=',' read -ra PATTERNS <<< "$SKIP_PATTERNS"
+          for pattern in "${PATTERNS[@]}"; do
+            pattern=$(echo "$pattern" | xargs)  # trim whitespace
+            if [[ "$BRANCH" == $pattern ]]; then
+              echo "should_skip=true" >> $GITHUB_OUTPUT
+              echo "Skipping checklist for branch: $BRANCH"
+              exit 0
+            fi
+          done
+          echo "should_skip=false" >> $GITHUB_OUTPUT
+
+      # Post or update checklist comment
+      - name: Post PR Checklist
+        if: steps.skip-check.outputs.should_skip == 'false'
+        uses: actions/github-script@v7
+        with:
+          script: |
+            const pr = context.payload.pull_request;
+            const inputs = ${{ toJson(inputs) }};
+            
+            // Build dynamic checklist based on inputs
+            let checklist = `## 📋 PR Review Checklist\n\n`;
+            
+            // Size check
+            const additions = pr.additions || 0;
+            const deletions = pr.deletions || 0;
+            const total = additions + deletions;
+            const sizeOk = total <= inputs['max-pr-size'];
+            checklist += `- [${sizeOk ? 'x' : ' '}] **PR Size**: ${total} lines changed (max: ${inputs['max-pr-size']})\n`;
+            
+            // Linked issue check
+            if (inputs['require-linked-issue']) {
+              const body = pr.body || '';
+              const hasLinkedIssue = /(fixes|closes|resolves|#)\s*\d+/i.test(body);
+              checklist += `- [${hasLinkedIssue ? 'x' : ' '}] **Linked Issue**: ${hasLinkedIssue ? '✓' : '⚠️ No issue linked'}\n`;
+            }
+            
+            // Tests requirement
+            if (inputs['require-tests']) {
+              checklist += `- [ ] **Tests**: Tests added/updated for changes\n`;
+            }
+            
+            // Docs requirement
+            if (inputs['require-docs']) {
+              checklist += `- [ ] **Documentation**: Docs updated (README, API docs, etc.)\n`;
+            }
+            
+            // Lint requirement
+            if (inputs['require-lint']) {
+              checklist += `- [ ] **Linting**: Code passes linting\n`;
+            }
+            
+            // Reviewers
+            checklist += `- [ ] **Reviewers**: At least ${inputs['min-reviewers']} reviewer(s) approved\n`;
+            
+            // General items
+            checklist += `\n### General Requirements\n`;
+            checklist += `- [ ] **Description**: PR has clear description of changes\n`;
+            checklist += `- [ ] **Breaking Changes**: Breaking changes documented\n`;
+            checklist += `- [ ] **Testing**: Changes have been tested locally\n`;
+            
+            // Find existing checklist comment
+            const { data: comments } = await github.rest.issues.listComments({
+              owner: context.repo.owner,
+              repo: context.repo.repo,
+              issue_number: pr.number
+            });
+            
+            const existingComment = comments.find(c => 
+              c.body && c.body.includes('📋 PR Review Checklist')
+            );
+            
+            if (existingComment) {
+              // Update existing comment
+              await github.rest.issues.updateComment({
+                owner: context.repo.owner,
+                repo: context.repo.repo,
+                comment_id: existingComment.id,
+                body: checklist
+              });
+              console.log('Updated existing checklist comment');
+            } else {
+              // Create new comment
+              await github.rest.issues.createComment({
+                owner: context.repo.owner,
+                repo: context.repo.repo,
+                issue_number: pr.number,
+                body: checklist
+              });
+              console.log('Created new checklist comment');
+            }
+
+      # Check review requirements
+      - name: Check Review Requirements
+        if: steps.skip-check.outputs.should_skip == 'false'
+        uses: actions/github-script@v7
+        with:
+          script: |
+            const pr = context.payload.pull_request;
+            const minReviewers = ${{ inputs.min-reviewers }};
+            
+            // Get reviews
+            const { data: reviews } = await github.rest.pulls.listReviews({
+              owner: context.repo.owner,
+              repo: context.repo.repo,
+              pull_number: pr.number
+            });
+            
+            // Count unique approvers
+            const approvers = new Set(
+              reviews
+                .filter(r => r.state === 'APPROVED')
+                .map(r => r.user.login)
+            );
+            
+            const approvedCount = approvers.size;
+            
+            if (approvedCount < minReviewers) {
+              core.setFailed(`PR requires ${minReviewers} approval(s), currently has ${approvedCount}`);
+            } else {
+              console.log(`✓ PR has ${approvedCount} approval(s) (required: ${minReviewers})`);
+            }
+
+      # Check PR size
+      - name: Check PR Size
+        if: steps.skip-check.outputs.should_skip == 'false'
+        uses: actions/github-script@v7
+        with:
+          script: |
+            const pr = context.payload.pull_request;
+            const maxSize = ${{ inputs.max-pr-size }};
+            const total = (pr.additions || 0) + (pr.deletions || 0);
+            
+            if (total > maxSize) {
+              core.warning(`PR is large (${total} lines). Consider breaking it into smaller PRs.`);
+            }
+
+      # Check for linked issue
+      - name: Check Linked Issue
+        if: ${{ steps.skip-check.outputs.should_skip == 'false' && inputs.require-linked-issue == true }}
+        uses: actions/github-script@v7
+        with:
+          script: |
+            const pr = context.payload.pull_request;
+            const body = pr.body || '';
+            
+            // Check for issue references
+            const hasIssueRef = /(fixes|closes|resolves|#)\s*\d+/i.test(body);
+            
+            // Check for linked issues via GitHub's API
+            const { data: linkedIssues } = await github.rest.issues.listEventsForTimeline({
+              owner: context.repo.owner,
+              repo: context.repo.repo,
+              issue_number: pr.number
+            });
+            
+            const hasCrossReference = linkedIssues.some(event => 
+              event.event === 'cross-referenced' || event.event === 'connected'
+            );
+            
+            if (!hasIssueRef && !hasCrossReference) {
+              core.setFailed('PR must be linked to an issue. Include "Fixes #123" in the description.');
+            } else {
+              console.log('✓ PR is linked to an issue');
+            }

@@ -1,0 +1,355 @@
+# Security Scan Workflow
+# Comprehensive security scanning with CodeQL, Trivy, and secrets detection
+# Usage: Call this workflow from any repository workflow
+#
+# Example usage:
+#   jobs:
+#     security:
+#       uses: W3JDev/.github/.github/workflows/security-scan.yml@main
+#       with:
+#         languages: 'javascript,python'
+#         severity: 'HIGH,CRITICAL'
+
+name: Security Scan
+
+on:
+  workflow_call:
+    inputs:
+      # CodeQL configuration
+      languages:
+        description: 'Languages to scan (comma-separated: javascript,python,go,ruby,java)'
+        required: false
+        type: string
+        default: 'javascript-typescript'
+      
+      codeql-queries:
+        description: 'Additional CodeQL query packs'
+        required: false
+        type: string
+        default: 'security-extended,security-and-quality'
+      
+      # Trivy configuration
+      scan-type:
+        description: 'Trivy scan type (fs,image,repo)'
+        required: false
+        type: string
+        default: 'fs'
+      
+      severity:
+        description: 'Severity levels to report (comma-separated)'
+        required: false
+        type: string
+        default: 'UNKNOWN,LOW,MEDIUM,HIGH,CRITICAL'
+      
+      exit-code:
+        description: 'Exit code on findings (0=continue, 1=fail)'
+        required: false
+        type: number
+        default: 0
+      
+      # Secret scanning
+      scan-secrets:
+        description: 'Enable secret scanning with TruffleHog'
+        required: false
+        type: boolean
+        default: true
+      
+      # Dependency scanning
+      scan-dependencies:
+        description: 'Enable dependency vulnerability scanning'
+        required: false
+        type: boolean
+        default: true
+      
+      # Container scanning (optional)
+      scan-container:
+        description: 'Enable container image scanning'
+        required: false
+        type: boolean
+        default: false
+      
+      container-image:
+        description: 'Container image to scan (required if scan-container=true)'
+        required: false
+        type: string
+        default: ''
+      
+      # Schedule override
+      cron-schedule:
+        description: 'Cron schedule for recurring scans'
+        required: false
+        type: string
+        default: '0 3 * * 1'  # 3 AM every Monday
+
+  # Support schedule trigger for regular scans
+  schedule:
+    - cron: '0 3 * * 1'
+  
+  # Support manual trigger
+  workflow_dispatch:
+
+# Required permissions
+permissions:
+  contents: read
+  actions: read
+  security-events: write
+  packages: read
+
+jobs:
+  # ============================================
+  # CODEQL ANALYSIS
+  # ============================================
+  
+  codeql:
+    name: CodeQL Analysis
+    runs-on: ubuntu-latest
+    
+    strategy:
+      fail-fast: false
+      matrix:
+        language: ${{ fromJson(format('["{0}"]', replace(inputs.languages, ',', '","'))) }}
+    
+    steps:
+      - name: Checkout Repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0  # Full history for better analysis
+      
+      # Initialize CodeQL
+      - name: Initialize CodeQL
+        uses: github/codeql-action/init@v3
+        with:
+          languages: ${{ matrix.language }}
+          queries: ${{ inputs.codeql-queries }}
+          
+      # Autobuild attempts to build any compiled languages
+      - name: Autobuild
+        uses: github/codeql-action/autobuild@v3
+      
+      # Run CodeQL Analysis
+      - name: Perform CodeQL Analysis
+        uses: github/codeql-action/analyze@v3
+        with:
+          category: "/language:${{matrix.language}}"
+
+  # ============================================
+  # TRIVY VULNERABILITY SCANNER
+  # ============================================
+  
+  trivy:
+    name: Trivy Security Scan
+    runs-on: ubuntu-latest
+    
+    steps:
+      - name: Checkout Repository
+        uses: actions/checkout@v4
+      
+      # Run Trivy filesystem scan
+      - name: Run Trivy Filesystem Scan
+        if: inputs.scan-type == 'fs' || inputs.scan-type == 'filesystem'
+        uses: aquasecurity/trivy-action@master
+        with:
+          scan-type: 'fs'
+          scan-ref: '.'
+          severity: ${{ inputs.severity }}
+          exit-code: ${{ inputs.exit-code }}
+          format: 'sarif'
+          output: 'trivy-fs-results.sarif'
+      
+      # Run Trivy repository scan
+      - name: Run Trivy Repository Scan
+        if: inputs.scan-type == 'repo'
+        uses: aquasecurity/trivy-action@master
+        with:
+          scan-type: 'repo'
+          scan-ref: '.'
+          severity: ${{ inputs.severity }}
+          exit-code: ${{ inputs.exit-code }}
+          format: 'sarif'
+          output: 'trivy-repo-results.sarif'
+      
+      # Run Trivy container scan
+      - name: Run Trivy Container Scan
+        if: inputs.scan-container == true && inputs.container-image != ''
+        uses: aquasecurity/trivy-action@master
+        with:
+          image-ref: ${{ inputs.container-image }}
+          severity: ${{ inputs.severity }}
+          exit-code: ${{ inputs.exit-code }}
+          format: 'sarif'
+          output: 'trivy-container-results.sarif'
+      
+      # Upload Trivy results to GitHub Security tab
+      - name: Upload Trivy Results
+        uses: github/codeql-action/upload-sarif@v3
+        if: always()
+        with:
+          sarif_file: 'trivy-fs-results.sarif'
+          category: 'trivy-fs'
+      
+      # Archive scan results
+      - name: Archive Trivy Results
+        uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: trivy-scan-results
+          path: trivy-*.sarif
+          if-no-files-found: ignore
+
+  # ============================================
+  # SECRET SCANNING (TRUFFLEHOG)
+  # ============================================
+  
+  secrets:
+    name: Secret Detection
+    runs-on: ubuntu-latest
+    if: inputs.scan-secrets == true
+    
+    steps:
+      - name: Checkout Repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0  # Full history for secret detection
+      
+      # Run TruffleHog for secret detection
+      - name: Run TruffleHog
+        uses: trufflesecurity/trufflehog@main
+        with:
+          path: ./
+          base: ${{ github.event.repository.default_branch }}
+          head: HEAD
+          extra_args: --debug --only-verified
+      
+      # Alternative: GitLeaks for secret detection
+      - name: Run GitLeaks
+        uses: gitleaks/gitleaks-action@v2
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GITLEAKS_LICENSE: ${{ secrets.GITLEAKS_LICENSE }}
+        continue-on-error: true
+
+  # ============================================
+  # DEPENDENCY VULNERABILITY SCANNING
+  # ============================================
+  
+  dependencies:
+    name: Dependency Scan
+    runs-on: ubuntu-latest
+    if: inputs.scan-dependencies == true
+    
+    steps:
+      - name: Checkout Repository
+        uses: actions/checkout@v4
+      
+      # Node.js dependency scanning
+      - name: Scan Node.js Dependencies
+        if: hashFiles('package-lock.json') != '' || hashFiles('yarn.lock') != '' || hashFiles('pnpm-lock.yaml') != ''
+        run: |
+          if [ -f "package-lock.json" ]; then
+            npm audit --audit-level=moderate --json > npm-audit.json || true
+            npm audit --audit-level=moderate
+          elif [ -f "yarn.lock" ]; then
+            yarn audit --level moderate --json > yarn-audit.json || true
+          elif [ -f "pnpm-lock.yaml" ]; then
+            pnpm audit --json > pnpm-audit.json || true
+          fi
+        continue-on-error: true
+      
+      # Python dependency scanning
+      - name: Scan Python Dependencies
+        if: hashFiles('requirements.txt') != '' || hashFiles('Pipfile.lock') != '' || hashFiles('poetry.lock') != ''
+        run: |
+          pip install safety bandit
+          safety check --json > safety-report.json || true
+          safety check || true
+        continue-on-error: true
+      
+      # Go dependency scanning
+      - name: Scan Go Dependencies
+        if: hashFiles('go.sum') != ''
+        run: |
+          go install golang.org/x/vuln/cmd/govulncheck@latest
+          govulncheck ./... || true
+        continue-on-error: true
+      
+      # Rust dependency scanning
+      - name: Scan Rust Dependencies
+        if: hashFiles('Cargo.lock') != ''
+        run: |
+          cargo install cargo-audit
+          cargo audit --json > cargo-audit.json || true
+        continue-on-error: true
+      
+      # Upload dependency scan results
+      - name: Upload Dependency Scan Results
+        uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: dependency-scan-results
+          path: |
+            *-audit.json
+            safety-report.json
+          if-no-files-found: ignore
+
+  # ============================================
+  # SBOM GENERATION
+  # ============================================
+  
+  sbom:
+    name: Generate SBOM
+    runs-on: ubuntu-latest
+    
+    steps:
+      - name: Checkout Repository
+        uses: actions/checkout@v4
+      
+      # Generate SBOM with Syft
+      - name: Generate SBOM
+        uses: anchore/sbom-action@v0
+        with:
+          format: spdx-json
+          output-file: sbom.spdx.json
+      
+      # Upload SBOM
+      - name: Upload SBOM
+        uses: actions/upload-artifact@v4
+        with:
+          name: sbom
+          path: sbom.spdx.json
+
+  # ============================================
+  # SUMMARY REPORT
+  # ============================================
+  
+  summary:
+    name: Security Summary
+    runs-on: ubuntu-latest
+    needs: [codeql, trivy, secrets, dependencies]
+    if: always()
+    
+    steps:
+      - name: Generate Security Report
+        uses: actions/github-script@v7
+        with:
+          script: |
+            const jobs = ${{ toJson(needs) }};
+            
+            console.log('╔════════════════════════════════════════════════════════╗');
+            console.log('║           SECURITY SCAN SUMMARY                        ║');
+            console.log('╠════════════════════════════════════════════════════════╣');
+            
+            let allPassed = true;
+            for (const [jobName, result] of Object.entries(jobs)) {
+              const status = result.result;
+              const symbol = status === 'success' ? '✅' : status === 'failure' ? '❌' : '⚠️';
+              console.log(`║ ${symbol} ${jobName.padEnd(30)} ${status.padEnd(10)} ║`);
+              if (status === 'failure') allPassed = false;
+            }
+            
+            console.log('╚════════════════════════════════════════════════════════╝');
+            
+            if (allPassed) {
+              console.log('\n✅ All security checks passed!');
+            } else {
+              console.log('\n⚠️ Some security checks failed. Review the findings above.');
+            }

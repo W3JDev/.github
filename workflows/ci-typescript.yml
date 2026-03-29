@@ -1,0 +1,428 @@
+# TypeScript CI Workflow
+# Reusable CI workflow for TypeScript/JavaScript projects with testing, linting, and building
+# Usage: Call this workflow from any repository workflow
+#
+# Example usage:
+#   jobs:
+#     ci:
+#       uses: W3JDev/.github/.github/workflows/ci-typescript.yml@main
+#       with:
+#         node-version: '20'
+#         run-type-check: true
+
+name: CI - TypeScript
+
+on:
+  workflow_call:
+    inputs:
+      # Node.js version configuration
+      node-version:
+        description: 'Node.js version(s) to test (JSON array)'
+        required: false
+        type: string
+        default: '["20", "lts/*"]'
+      
+      # Operating systems to test on
+      os-matrix:
+        description: 'Operating systems to test (JSON array)'
+        required: false
+        type: string
+        default: '["ubuntu-latest"]'
+      
+      # Package manager
+      package-manager:
+        description: 'Package manager (npm, yarn, pnpm)'
+        required: false
+        type: string
+        default: 'npm'
+      
+      # Test configuration
+      test-command:
+        description: 'Command to run tests'
+        required: false
+        type: string
+        default: 'npm test'
+      
+      # Coverage configuration
+      run-coverage:
+        description: 'Run code coverage analysis'
+        required: false
+        type: boolean
+        default: true
+      
+      coverage-threshold:
+        description: 'Minimum coverage percentage required'
+        required: false
+        type: number
+        default: 80
+      
+      # Linting configuration
+      run-lint:
+        description: 'Run linting checks'
+        required: false
+        type: boolean
+        default: true
+      
+      linter:
+        description: 'Linter command'
+        required: false
+        type: string
+        default: 'npm run lint'
+      
+      # Formatting configuration
+      run-format-check:
+        description: 'Check code formatting'
+        required: false
+        type: boolean
+        default: true
+      
+      formatter:
+        description: 'Formatter command'
+        required: false
+        type: string
+        default: 'npm run format:check'
+      
+      # Type checking configuration
+      run-type-check:
+        description: 'Run TypeScript type checking'
+        required: false
+        type: boolean
+        default: true
+      
+      type-check-command:
+        description: 'Type check command'
+        required: false
+        type: string
+        default: 'npm run type-check'
+      
+      # Build configuration
+      run-build:
+        description: 'Run build step'
+        required: false
+        type: boolean
+        default: true
+      
+      build-command:
+        description: 'Build command'
+        required: false
+        type: string
+        default: 'npm run build'
+      
+      # Security scanning
+      run-security-scan:
+        description: 'Run security audit'
+        required: false
+        type: boolean
+        default: true
+      
+      # Additional options
+      fail-fast:
+        description: 'Cancel other jobs if one fails'
+        required: false
+        type: boolean
+        default: true
+      
+      timeout-minutes:
+        description: 'Job timeout in minutes'
+        required: false
+        type: number
+        default: 30
+
+# Required permissions
+permissions:
+  contents: read
+  checks: write
+  pull-requests: write
+
+jobs:
+  # ============================================
+  # SETUP & TEST
+  # ============================================
+  
+  test:
+    name: Test (Node ${{ matrix.node-version }} on ${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    
+    strategy:
+      fail-fast: ${{ inputs.fail-fast }}
+      matrix:
+        node-version: ${{ fromJson(inputs.node-version) }}
+        os: ${{ fromJson(inputs.os-matrix) }}
+    
+    timeout-minutes: ${{ inputs.timeout-minutes }}
+    
+    steps:
+      # ----------------------------------------
+      # Checkout & Setup
+      # ----------------------------------------
+      
+      - name: Checkout Repository
+        uses: actions/checkout@v4
+      
+      # Setup pnpm if needed
+      - name: Setup pnpm
+        if: inputs.package-manager == 'pnpm'
+        uses: pnpm/action-setup@v2
+        with:
+          version: latest
+      
+      - name: Setup Node.js ${{ matrix.node-version }}
+        uses: actions/setup-node@v4
+        with:
+          node-version: ${{ matrix.node-version }}
+          cache: ${{ inputs.package-manager == 'yarn' && 'yarn' || inputs.package-manager == 'pnpm' && 'pnpm' || 'npm' }}
+      
+      # ----------------------------------------
+      # Dependencies
+      # ----------------------------------------
+      
+      - name: Install Dependencies (npm)
+        if: inputs.package-manager == 'npm'
+        run: npm ci
+      
+      - name: Install Dependencies (yarn)
+        if: inputs.package-manager == 'yarn'
+        run: yarn install --frozen-lockfile
+      
+      - name: Install Dependencies (pnpm)
+        if: inputs.package-manager == 'pnpm'
+        run: pnpm install --frozen-lockfile
+      
+      # ----------------------------------------
+      # Run Tests
+      # ----------------------------------------
+      
+      - name: Run Tests
+        run: ${{ inputs.test-command }}
+        env:
+          CI: true
+      
+      # ----------------------------------------
+      # Coverage
+      # ----------------------------------------
+      
+      - name: Generate Coverage Report
+        if: inputs.run-coverage == true
+        run: |
+          npm run test:coverage || npx jest --coverage || npx vitest run --coverage
+        continue-on-error: true
+      
+      - name: Upload Coverage to Codecov
+        if: inputs.run-coverage == true
+        uses: codecov/codecov-action@v3
+        continue-on-error: true
+        with:
+          fail_ci_if_error: false
+          verbose: true
+
+  # ============================================
+  # LINTING
+  # ============================================
+  
+  lint:
+    name: Lint
+    runs-on: ubuntu-latest
+    if: inputs.run-lint == true
+    
+    steps:
+      - name: Checkout Repository
+        uses: actions/checkout@v4
+      
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+          cache: 'npm'
+      
+      - name: Setup pnpm
+        if: inputs.package-manager == 'pnpm'
+        uses: pnpm/action-setup@v2
+        with:
+          version: latest
+      
+      - name: Install Dependencies (npm)
+        if: inputs.package-manager == 'npm'
+        run: npm ci
+      
+      - name: Install Dependencies (yarn)
+        if: inputs.package-manager == 'yarn'
+        run: yarn install --frozen-lockfile
+      
+      - name: Install Dependencies (pnpm)
+        if: inputs.package-manager == 'pnpm'
+        run: pnpm install --frozen-lockfile
+      
+      - name: Run Linter
+        run: ${{ inputs.linter }}
+
+  # ============================================
+  # FORMATTING
+  # ============================================
+  
+  format:
+    name: Format Check
+    runs-on: ubuntu-latest
+    if: inputs.run-format-check == true
+    
+    steps:
+      - name: Checkout Repository
+        uses: actions/checkout@v4
+      
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+          cache: 'npm'
+      
+      - name: Setup pnpm
+        if: inputs.package-manager == 'pnpm'
+        uses: pnpm/action-setup@v2
+        with:
+          version: latest
+      
+      - name: Install Dependencies (npm)
+        if: inputs.package-manager == 'npm'
+        run: npm ci
+      
+      - name: Install Dependencies (yarn)
+        if: inputs.package-manager == 'yarn'
+        run: yarn install --frozen-lockfile
+      
+      - name: Install Dependencies (pnpm)
+        if: inputs.package-manager == 'pnpm'
+        run: pnpm install --frozen-lockfile
+      
+      - name: Check Formatting
+        run: ${{ inputs.formatter }}
+
+  # ============================================
+  # TYPE CHECKING
+  # ============================================
+  
+  type-check:
+    name: Type Check
+    runs-on: ubuntu-latest
+    if: inputs.run-type-check == true
+    
+    steps:
+      - name: Checkout Repository
+        uses: actions/checkout@v4
+      
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+          cache: 'npm'
+      
+      - name: Setup pnpm
+        if: inputs.package-manager == 'pnpm'
+        uses: pnpm/action-setup@v2
+        with:
+          version: latest
+      
+      - name: Install Dependencies (npm)
+        if: inputs.package-manager == 'npm'
+        run: npm ci
+      
+      - name: Install Dependencies (yarn)
+        if: inputs.package-manager == 'yarn'
+        run: yarn install --frozen-lockfile
+      
+      - name: Install Dependencies (pnpm)
+        if: inputs.package-manager == 'pnpm'
+        run: pnpm install --frozen-lockfile
+      
+      - name: Run Type Check
+        run: ${{ inputs.type-check-command }}
+
+  # ============================================
+  # BUILD
+  # ============================================
+  
+  build:
+    name: Build
+    runs-on: ubuntu-latest
+    if: inputs.run-build == true
+    
+    steps:
+      - name: Checkout Repository
+        uses: actions/checkout@v4
+      
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+          cache: 'npm'
+      
+      - name: Setup pnpm
+        if: inputs.package-manager == 'pnpm'
+        uses: pnpm/action-setup@v2
+        with:
+          version: latest
+      
+      - name: Install Dependencies (npm)
+        if: inputs.package-manager == 'npm'
+        run: npm ci
+      
+      - name: Install Dependencies (yarn)
+        if: inputs.package-manager == 'yarn'
+        run: yarn install --frozen-lockfile
+      
+      - name: Install Dependencies (pnpm)
+        if: inputs.package-manager == 'pnpm'
+        run: pnpm install --frozen-lockfile
+      
+      - name: Build Project
+        run: ${{ inputs.build-command }}
+
+  # ============================================
+  # SECURITY SCAN
+  # ============================================
+  
+  security:
+    name: Security Audit
+    runs-on: ubuntu-latest
+    if: inputs.run-security-scan == true
+    
+    steps:
+      - name: Checkout Repository
+        uses: actions/checkout@v4
+      
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+      
+      - name: Setup pnpm
+        if: inputs.package-manager == 'pnpm'
+        uses: pnpm/action-setup@v2
+        with:
+          version: latest
+      
+      # Run npm audit
+      - name: Run npm audit
+        if: inputs.package-manager == 'npm'
+        run: |
+          npm audit --audit-level=moderate
+        continue-on-error: true
+      
+      # Run yarn audit
+      - name: Run yarn audit
+        if: inputs.package-manager == 'yarn'
+        run: |
+          yarn audit --level moderate
+        continue-on-error: true
+      
+      # Run pnpm audit
+      - name: Run pnpm audit
+        if: inputs.package-manager == 'pnpm'
+        run: |
+          pnpm audit --audit-level moderate
+        continue-on-error: true
+      
+      # Additional security check with better-npm-audit
+      - name: Run Better NPM Audit
+        run: |
+          npm install -g better-npm-audit
+          better-npm-audit audit
+        continue-on-error: true

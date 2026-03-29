@@ -1,0 +1,381 @@
+# Python CI Workflow
+# Reusable CI workflow for Python projects with testing, linting, and type checking
+# Usage: Call this workflow from any repository workflow
+#
+# Example usage:
+#   jobs:
+#     ci:
+#       uses: W3JDev/.github/.github/workflows/ci-python.yml@main
+#       with:
+#         python-version: '3.11'
+#         run-type-check: true
+
+name: CI - Python
+
+on:
+  workflow_call:
+    inputs:
+      # Python version matrix
+      python-version:
+        description: 'Python version(s) to test (JSON array)'
+        required: false
+        type: string
+        default: '["3.9", "3.10", "3.11", "3.12"]'
+      
+      # Operating systems to test on
+      os-matrix:
+        description: 'Operating systems to test (JSON array)'
+        required: false
+        type: string
+        default: '["ubuntu-latest"]'
+      
+      # Dependency management
+      dependency-file:
+        description: 'Dependency file path (requirements.txt, pyproject.toml, etc.)'
+        required: false
+        type: string
+        default: 'requirements.txt'
+      
+      # Test configuration
+      test-command:
+        description: 'Command to run tests'
+        required: false
+        type: string
+        default: 'pytest'
+      
+      test-directory:
+        description: 'Directory containing tests'
+        required: false
+        type: string
+        default: 'tests'
+      
+      # Coverage configuration
+      run-coverage:
+        description: 'Run code coverage analysis'
+        required: false
+        type: boolean
+        default: true
+      
+      coverage-threshold:
+        description: 'Minimum coverage percentage required'
+        required: false
+        type: number
+        default: 80
+      
+      # Linting configuration
+      run-lint:
+        description: 'Run linting checks'
+        required: false
+        type: boolean
+        default: true
+      
+      linter:
+        description: 'Linter to use (flake8, pylint, ruff)'
+        required: false
+        type: string
+        default: 'ruff'
+      
+      # Formatting configuration
+      run-format-check:
+        description: 'Check code formatting'
+        required: false
+        type: boolean
+        default: true
+      
+      formatter:
+        description: 'Formatter to use (black, autopep8, ruff)'
+        required: false
+        type: string
+        default: 'black'
+      
+      # Type checking configuration
+      run-type-check:
+        description: 'Run type checking'
+        required: false
+        type: boolean
+        default: false
+      
+      type-checker:
+        description: 'Type checker to use (mypy, pyright)'
+        required: false
+        type: string
+        default: 'mypy'
+      
+      # Security scanning
+      run-security-scan:
+        description: 'Run security vulnerability scan'
+        required: false
+        type: boolean
+        default: true
+      
+      # Additional options
+      fail-fast:
+        description: 'Cancel other jobs if one fails'
+        required: false
+        type: boolean
+        default: true
+      
+      timeout-minutes:
+        description: 'Job timeout in minutes'
+        required: false
+        type: number
+        default: 30
+
+# Required permissions
+permissions:
+  contents: read
+  checks: write
+  pull-requests: write
+
+jobs:
+  # ============================================
+  # SETUP & TEST
+  # ============================================
+  
+  test:
+    name: Test (Python ${{ matrix.python-version }} on ${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    
+    strategy:
+      fail-fast: ${{ inputs.fail-fast }}
+      matrix:
+        python-version: ${{ fromJson(inputs.python-version) }}
+        os: ${{ fromJson(inputs.os-matrix) }}
+    
+    timeout-minutes: ${{ inputs.timeout-minutes }}
+    
+    steps:
+      # ----------------------------------------
+      # Checkout & Setup
+      # ----------------------------------------
+      
+      - name: Checkout Repository
+        uses: actions/checkout@v4
+      
+      - name: Setup Python ${{ matrix.python-version }}
+        uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python-version }}
+          cache: 'pip'
+      
+      # ----------------------------------------
+      # Dependencies
+      # ----------------------------------------
+      
+      - name: Install Dependencies (requirements.txt)
+        if: hashFiles(inputs.dependency-file) != '' && contains(inputs.dependency-file, 'requirements')
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r ${{ inputs.dependency-file }}
+      
+      - name: Install Dependencies (pyproject.toml)
+        if: hashFiles('pyproject.toml') != ''
+        run: |
+          python -m pip install --upgrade pip
+          pip install -e ".[dev]" || pip install -e ".[test]" || pip install -e .
+      
+      - name: Install Dependencies (setup.py)
+        if: hashFiles('setup.py') != '' && hashFiles('pyproject.toml') == ''
+        run: |
+          python -m pip install --upgrade pip
+          pip install -e ".[dev]" || pip install -e ".[test]" || pip install -e .
+      
+      - name: Install Dependencies (Poetry)
+        if: hashFiles('poetry.lock') != ''
+        run: |
+          pip install poetry
+          poetry install --with dev,test || poetry install
+      
+      - name: Install Test Dependencies
+        run: |
+          pip install pytest pytest-cov pytest-asyncio
+      
+      # ----------------------------------------
+      # Run Tests
+      # ----------------------------------------
+      
+      - name: Run Tests
+        run: ${{ inputs.test-command }}
+        env:
+          CI: true
+          PYTHONPATH: ${{ github.workspace }}
+      
+      # ----------------------------------------
+      # Coverage
+      # ----------------------------------------
+      
+      - name: Generate Coverage Report
+        if: inputs.run-coverage == true
+        run: |
+          pytest --cov=. --cov-report=xml --cov-report=html -v
+        continue-on-error: true
+      
+      - name: Upload Coverage to Codecov
+        if: inputs.run-coverage == true
+        uses: codecov/codecov-action@v3
+        continue-on-error: true
+        with:
+          file: ./coverage.xml
+          fail_ci_if_error: false
+          verbose: true
+      
+      - name: Check Coverage Threshold
+        if: inputs.run-coverage == true
+        run: |
+          pip install coverage
+          coverage report --fail-under=${{ inputs.coverage-threshold }}
+
+  # ============================================
+  # LINTING
+  # ============================================
+  
+  lint:
+    name: Lint
+    runs-on: ubuntu-latest
+    if: inputs.run-lint == true
+    
+    steps:
+      - name: Checkout Repository
+        uses: actions/checkout@v4
+      
+      - name: Setup Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      
+      - name: Install Linter
+        run: |
+          pip install ${{ inputs.linter }}
+      
+      # Ruff linting
+      - name: Run Ruff
+        if: inputs.linter == 'ruff'
+        run: |
+          ruff check .
+          ruff check . --select I  # Check import sorting
+      
+      # Flake8 linting
+      - name: Run Flake8
+        if: inputs.linter == 'flake8'
+        run: |
+          pip install flake8-docstrings flake8-import-order
+          flake8 . --count --select=E9,F63,F7,F82 --show-source --statistics
+          flake8 . --count --exit-zero --max-complexity=10 --max-line-length=127 --statistics
+      
+      # Pylint linting
+      - name: Run Pylint
+        if: inputs.linter == 'pylint'
+        run: |
+          pylint $(git ls-files '*.py')
+        continue-on-error: true
+
+  # ============================================
+  # FORMATTING
+  # ============================================
+  
+  format:
+    name: Format Check
+    runs-on: ubuntu-latest
+    if: inputs.run-format-check == true
+    
+    steps:
+      - name: Checkout Repository
+        uses: actions/checkout@v4
+      
+      - name: Setup Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      
+      # Black formatting check
+      - name: Check Black Formatting
+        if: inputs.formatter == 'black'
+        run: |
+          pip install black
+          black --check --diff .
+      
+      # Ruff formatting check
+      - name: Check Ruff Formatting
+        if: inputs.formatter == 'ruff'
+        run: |
+          pip install ruff
+          ruff format --check .
+
+  # ============================================
+  # TYPE CHECKING
+  # ============================================
+  
+  type-check:
+    name: Type Check
+    runs-on: ubuntu-latest
+    if: inputs.run-type-check == true
+    
+    steps:
+      - name: Checkout Repository
+        uses: actions/checkout@v4
+      
+      - name: Setup Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      
+      - name: Install Dependencies
+        run: |
+          if [ -f "requirements.txt" ]; then pip install -r requirements.txt; fi
+          pip install ${{ inputs.type-checker }}
+      
+      # MyPy type checking
+      - name: Run MyPy
+        if: inputs.type-checker == 'mypy'
+        run: |
+          mypy . --ignore-missing-imports --show-error-codes
+        continue-on-error: true
+      
+      # Pyright type checking
+      - name: Run Pyright
+        if: inputs.type-checker == 'pyright'
+        run: |
+          pip install pyright
+          pyright
+        continue-on-error: true
+
+  # ============================================
+  # SECURITY SCAN
+  # ============================================
+  
+  security:
+    name: Security Scan
+    runs-on: ubuntu-latest
+    if: inputs.run-security-scan == true
+    
+    steps:
+      - name: Checkout Repository
+        uses: actions/checkout@v4
+      
+      - name: Setup Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      
+      # Bandit security scan
+      - name: Run Bandit
+        run: |
+          pip install bandit
+          bandit -r . -f json -o bandit-report.json || true
+          bandit -r . -ll  # Show medium+ severity issues
+      
+      # Safety check for known vulnerabilities
+      - name: Run Safety Check
+        run: |
+          pip install safety
+          safety check || true
+        continue-on-error: true
+      
+      # Upload security report
+      - name: Upload Security Report
+        uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: security-report
+          path: bandit-report.json
+          if-no-files-found: ignore

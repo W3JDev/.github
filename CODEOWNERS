@@ -1,0 +1,48 @@
+# Repository Code Owners
+# This file defines who is automatically requested to review pull requests
+# Format: pattern @username @org/team
+# See: https://docs.github.com/en/repositories/managing-your-repositorys-settings-and-features/customizing-your-repository/about-code-owners
+
+# Default owners for everything in the repo
+* @W3JDev/maintainers @W3JDev/core-team
+
+# GitHub configuration files
+.github/ @W3JDev/devops @W3JDev/maintainers
+
+# CI/CD workflows
+.github/workflows/ @W3JDev/devops
+
+# Security-related files
+SECURITY.md @W3JDev/security-team
+.github/workflows/security-scan.yml @W3JDev/security-team
+
+# Documentation
+*.md @W3JDev/docs-team @W3JDev/maintainers
+docs/ @W3JDev/docs-team
+
+# Source code ownership patterns
+# Uncomment and customize based on your project structure:
+
+# Frontend code
+# /src/frontend/ @W3JDev/frontend-team
+# /apps/web/ @W3JDev/frontend-team
+
+# Backend code
+# /src/backend/ @W3JDev/backend-team
+# /apps/api/ @W3JDev/backend-team
+
+# Infrastructure
+# /infra/ @W3JDev/devops
+# /terraform/ @W3JDev/devops
+# /docker/ @W3JDev/devops
+# /k8s/ @W3JDev/devops
+
+# Mobile apps
+# /apps/mobile/ @W3JDev/mobile-team
+# /ios/ @W3JDev/mobile-team
+# /android/ @W3JDev/mobile-team
+
+# AI/ML code
+# /ai/ @W3JDev/ai-team
+# /ml/ @W3JDev/ai-team
+# /models/ @W3JDev/ai-team

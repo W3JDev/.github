@@ -1,0 +1,13 @@
+blank_issues_enabled: false
+contact_links:
+  - name: 📖 Documentation
+    url: https://docs.w3j.dev
+    about: Check the documentation for answers to common questions
+  
+  - name: 💬 Discussions
+    url: https://github.com/W3JDev/.github/discussions
+    about: Ask questions and discuss ideas with the community
+  
+  - name: 🐦 Twitter / X
+    url: https://twitter.com/w3jdev
+    about: Follow us for updates and announcements
